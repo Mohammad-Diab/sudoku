@@ -45,13 +45,7 @@ function newGame(difficulty) {
     for (var i in remaining)
         remaining[i] = 9;
 
-    // empty cells from grid depend on difficulty
-    // for now it will be:
-    // 59 empty cells for very easy
-    // 64 empty cells for easy
-    // 69 empty cells for normal
-    // 74 empty cells for hard
-    // 79 empty cells for expert
+    // Remove clues while keeping the solution unique.
     puzzle = makeItPuzzle(solution, difficulty);
 
     // game is on when the difficulty = [0, 4]
@@ -240,51 +234,120 @@ function generatePossibleRows(possibleNumber) {
     return result;
 }
 
-// empty cell from grid depends on the difficulty to make the puzzle
-function makeItPuzzle(grid, difficulty) {
-    /*
-        difficulty:
-        // expert   : 0;
-        // hard     : 1;
-        // Normal   : 2;
-        // easy     : 3;
-        // very easy: 4;
-    */
+// Track used digits as bits 1 to 9. Stop as soon as a second solution is found.
+function hasUniqueSolution(grid) {
+    var rows = Array(9).fill(0);
+    var cols = Array(9).fill(0);
+    var blocks = Array(9).fill(0);
+    var empty = [];
+    var solutions = 0;
 
-    // empty_cell_count = 5 * difficulty + 20
-    // when difficulty = 13, empty_cell_count = 85 > (81 total cells count)
-    // so the puzzle is showen as solved grid
-    if (!(difficulty < 5 && difficulty > -1))
-        difficulty = 13;
-    var remainedValues = 81;
-    var puzzle = grid.slice(0);
-
-    // function to remove value from a cell and its symmetry then return remained values
-    function clearValue(grid, x, y, remainedValues) {
-        function getSymmetry(x, y) {
-            var symX = 8 - x;  //Symmetry
-            var symY = 8 - y;
-            return [symX, symY];
-        }
-        var sym = getSymmetry(x, y);
-        if (grid[y][x] != 0) {
-            grid[y] = replaceCharAt(grid[y], x, "0")
-            remainedValues--;
-            if (x != sym[0] && y != sym[1]) {
-                grid[sym[1]] = replaceCharAt(grid[sym[1]], sym[0], "0")
-                remainedValues--;
+    for (var r = 0; r < 9; r++) {
+        for (var c = 0; c < 9; c++) {
+            var b = Math.floor(r / 3) * 3 + Math.floor(c / 3);
+            if (grid[r][c] == "0") {
+                empty.push({ row: r, col: c, block: b, filled: false });
+            } else {
+                var bit = 1 << grid[r][c];
+                if ((rows[r] | cols[c] | blocks[b]) & bit) return false;
+                rows[r] |= bit;
+                cols[c] |= bit;
+                blocks[b] |= bit;
             }
         }
-        return remainedValues;
     }
 
-    // remove value from a cell and its symmetry to reach the expected empty cells amount
-    while (remainedValues > (difficulty * 5 + 20)) {
-        var x = Math.floor(Math.random() * 9);
-        var y = Math.floor(Math.random() * 9);
-        remainedValues = clearValue(puzzle, x, y, remainedValues);
+    function search() {
+        // Try the cell with the fewest possible digits first.
+        var best, choices, fewest = 10;
+        for (var i = 0; i < empty.length; i++) {
+            var cell = empty[i];
+            if (cell.filled) continue;
+            var used = rows[cell.row] | cols[cell.col] | blocks[cell.block];
+            var available = 0x3fe & ~used;
+            if (!available) return;
+            var count = 0;
+            // Count candidates by clearing one set bit at a time.
+            for (var bits = available; bits; bits &= bits - 1) count++;
+            if (count < fewest) {
+                best = cell;
+                choices = available;
+                fewest = count;
+                if (count == 1) break;
+            }
+        }
+        if (!best) {
+            solutions++;
+            return;
+        }
+
+        best.filled = true;
+        for (var bit = 2; bit <= 512 && solutions < 2; bit <<= 1) {
+            if (!(choices & bit)) continue;
+            rows[best.row] |= bit;
+            cols[best.col] |= bit;
+            blocks[best.block] |= bit;
+            search();
+            rows[best.row] &= ~bit;
+            cols[best.col] &= ~bit;
+            blocks[best.block] &= ~bit;
+        }
+        best.filled = false;
     }
-    return puzzle;
+
+    search();
+    return solutions == 1;
+}
+
+function makeItPuzzle(grid, difficulty) {
+    if (!(difficulty < 5 && difficulty > -1)) return grid.slice(0);
+
+    // Aim for 20 clues on expert through 40 on very easy.
+    var target = difficulty * 5 + 20;
+    var best = removeClues(grid, target);
+    // On expert, try a few other orders if we still have as many clues as hard.
+    for (var i = 0; difficulty == 0 && best.remaining >= 25 && i < 3; i++) {
+        var next = removeClues(grid, target);
+        if (next.remaining < best.remaining) best = next;
+    }
+    return best.puzzle;
+}
+
+function removeClues(grid, target) {
+    var puzzle = grid.slice(0);
+    var remaining = 81;
+
+    function tryRemoving(a, b) {
+        var count = a == b ? 1 : 2;
+        if (remaining - count < target) return;
+        var candidate = puzzle.slice(0);
+        var row = Math.floor(a / 9);
+        var otherRow = Math.floor(b / 9);
+        candidate[row] = replaceCharAt(candidate[row], a % 9, "0");
+        candidate[otherRow] = replaceCharAt(candidate[otherRow], b % 9, "0");
+        if (hasUniqueSolution(candidate)) {
+            puzzle = candidate;
+            remaining -= count;
+        }
+    }
+
+    // Try each symmetric pair once, then individual clues if necessary.
+    // A removal that already allows two solutions can never become safe later.
+    var cells = [];
+    for (var i = 0; i < 81; i++) cells.push(i);
+    for (var i = cells.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1));
+        [cells[i], cells[j]] = [cells[j], cells[i]];
+    }
+    for (var cell of cells) {
+        if (cell <= 40) tryRemoving(cell, 80 - cell);
+    }
+    for (var cell of cells) {
+        if (remaining == target) break;
+        if (puzzle[Math.floor(cell / 9)][cell % 9] != "0")
+            tryRemoving(cell, cell);
+    }
+    return { puzzle: puzzle, remaining: remaining };
 }
 
 // view grid in html page
